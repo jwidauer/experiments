@@ -29,7 +29,7 @@ struct CopyConst<const In&, Out> {
 };
 
 template <typename In, typename Out>
-using copy_const_t = typename CopyConst<In, Out>::type;  // NOLINT(readability-identifier-naming)
+using copy_const_t = CopyConst<In, Out>::type;  // NOLINT(readability-identifier-naming)
 
 template <std::size_t N>
 consteval auto smallest_type_holding() {
