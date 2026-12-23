@@ -1,14 +1,15 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <span>
 #include <tl/optional.hpp>
 #include <tuple>
 #include <utility>
 
+#include "maybe_uninit.hpp"
 #include "type_traits.hpp"
-#include "uninitialized_array.hpp"
 
 namespace ctr {
 
@@ -20,13 +21,16 @@ struct MultiObjectVector {
   using difference_type = std::ptrdiff_t;
   // NOLINTEND(readability-identifier-naming)
 
-  using Storage = std::tuple<UninitializedArray<Ts, N>...>;
+  using Storage = std::tuple<std::array<MaybeUninit<Ts>, N>...>;
 
   template <std::size_t I>
   using StorageObject = std::tuple_element_t<I, Storage>;
 
   template <std::size_t I>
-  using StorageElement = typename StorageObject<I>::value_type;
+  using StorageElement = StorageObject<I>::value_type;
+
+  template <std::size_t I>
+  using Element = StorageElement<I>::value_type;
 
   constexpr MultiObjectVector() = default;
 
@@ -47,47 +51,46 @@ struct MultiObjectVector {
 
   template <std::size_t I, typename Self>
   [[nodiscard]] constexpr auto begin(this Self& self) {
-    return self.template storage<I>().begin();
+    return self.template storage<I>().begin()->data();
   }
 
   template <typename T, typename Self>
   [[nodiscard]] constexpr auto begin(this Self& self) {
-    return self.template storage<T>().begin();
+    return self.template storage<T>().begin()->data();
   }
 
   template <std::size_t I, typename Self>
   [[nodiscard]] constexpr auto end(this Self& self) {
-    return self.template storage<I>().begin() + self.size_;
+    return (self.template storage<I>().begin() + self.size_)->data();
   }
 
   template <typename T, typename Self>
   [[nodiscard]] constexpr auto end(this Self& self) {
-    return self.template storage<T>().begin() + self.size_;
+    return (self.template storage<T>().begin() + self.size_)->data();
   }
 
   template <std::size_t I, typename Self>
-  [[nodiscard]] constexpr auto data(this Self& self) -> copy_const_t<Self, StorageElement<I>>* {
-    return std::get<I>(self.storages_).data();
+  [[nodiscard]] constexpr auto data(this Self& self) -> copy_const_t<Self, Element<I>>* {
+    return std::get<I>(self.storages_).data()->data();
   }
 
   template <typename T, typename Self>
   [[nodiscard]] constexpr auto data(this Self& self) -> copy_const_t<Self, T>* {
-    return std::get<UninitializedArray<T, N>>(self.storages_).data();
+    return std::get<std::array<MaybeUninit<T>, N>>(self.storages_).data()->data();
   }
 
   template <std::size_t I, typename Self>
-  [[nodiscard]] constexpr auto storage(this Self& self) -> std::span<copy_const_t<Self, StorageElement<I>>> {
-    return {std::get<I>(self.storages_).data(), self.size()};
+  [[nodiscard]] constexpr auto storage(this Self& self) -> std::span<copy_const_t<Self, Element<I>>> {
+    return {self.template data<I>(), self.size()};
   }
 
   template <typename T, typename Self>
   [[nodiscard]] constexpr auto storage(this Self& self) -> std::span<copy_const_t<Self, T>> {
-    return {std::get<UninitializedArray<T, N>>(self.storages_).data(), self.size()};
+    return {self.template data<T>(), self.size()};
   }
 
   template <std::size_t I, typename Self>
-  [[nodiscard]] constexpr auto at(this Self& self, size_type idx)
-      -> tl::optional<copy_const_t<Self, typename StorageObject<I>::value_type>&> {
+  [[nodiscard]] constexpr auto at(this Self& self, size_type idx) -> tl::optional<copy_const_t<Self, Element<I>>&> {
     if (idx >= self.size_) return tl::nullopt;
     return self.template storage<I>()[idx];
   }
@@ -118,7 +121,7 @@ struct MultiObjectVector {
     if (full() || index > size_) return tl::nullopt;
 
     // Move elements to make space
-    ((std::ranges::move_backward(begin<Ts>() + index, end<Ts>(), end<Ts>() + 1)), ...);
+    (std::ranges::move_backward(begin<Ts>() + index, end<Ts>(), end<Ts>() + 1), ...);
 
     ++size_;
     // Insert new elements
@@ -130,7 +133,7 @@ struct MultiObjectVector {
     if (full() || index > size_) return tl::nullopt;
 
     // Move elements to make space
-    ((std::ranges::move_backward(begin<Ts>() + index, end<Ts>(), end<Ts>() + 1)), ...);
+    (std::ranges::move_backward(begin<Ts>() + index, end<Ts>(), end<Ts>() + 1), ...);
 
     ++size_;
     // Insert new elements
@@ -157,14 +160,14 @@ struct MultiObjectVector {
     destroy_at(index);
 
     // Move elements to fill the gap
-    ((std::ranges::move(begin<Ts>() + index + 1, end<Ts>(), begin<Ts>() + index)), ...);
+    (std::ranges::move(begin<Ts>() + index + 1, end<Ts>(), begin<Ts>() + index), ...);
 
     --size_;
     return true;
   }
 
   template <std::size_t I>
-  constexpr auto find(const StorageElement<I>& value) const -> tl::optional<size_type> {
+  constexpr auto find(const Element<I>& value) const -> tl::optional<size_type> {
     return find_impl(storage<I>(), value);
   }
 
@@ -174,7 +177,7 @@ struct MultiObjectVector {
   }
 
   template <std::size_t I>
-  constexpr auto contains(const StorageElement<I>& value) const -> bool {
+  constexpr auto contains(const Element<I>& value) const -> bool {
     return std::ranges::contains(storage<I>(), value);
   }
 
@@ -186,7 +189,7 @@ struct MultiObjectVector {
  private:
   static constexpr auto indices = std::index_sequence_for<Ts...>{};
 
-  [[nodiscard]] constexpr auto find_impl(const auto& store, const auto& value) const -> tl::optional<size_type> {
+  [[nodiscard]] constexpr static auto find_impl(const auto& store, const auto& value) -> tl::optional<size_type> {
     const auto iter = std::ranges::find(store, value);
     if (iter == store.end()) return tl::nullopt;
 
@@ -194,13 +197,13 @@ struct MultiObjectVector {
   }
 
   template <std::size_t I, typename Self>
-  [[nodiscard]] constexpr auto address_of(this Self& self, size_type idx) -> copy_const_t<Self, StorageElement<I>>* {
+  [[nodiscard]] constexpr auto address_of(this Self& self, size_type idx) -> copy_const_t<Self, StorageElement<I>>& {
     return std::get<I>(self.storages_)[idx];
   }
 
   template <typename... Args, std::size_t... I>
   constexpr void construct_at(size_type index, std::index_sequence<I...> /*unused*/, Args&&... args) {
-    ((std::construct_at(address_of<I>(index), std::forward<Args>(args))), ...);
+    (address_of<I>(index).construct(std::forward<Args>(args)), ...);
   }
   template <typename... Args>
   constexpr void construct_at(size_type index, Args&&... args) {
@@ -209,12 +212,12 @@ struct MultiObjectVector {
 
   template <std::size_t... I>
   constexpr void destroy_at(size_type index, std::index_sequence<I...> /*unused*/) {
-    ((std::destroy_at(address_of<I>(index))), ...);
+    (address_of<I>(index).destroy(), ...);
   }
   constexpr void destroy_at(size_type index) { destroy_at(index, indices); }
 
-  Storage storages_;
   size_type size_ = 0;
+  Storage storages_;
 };
 
 }  // namespace ctr
