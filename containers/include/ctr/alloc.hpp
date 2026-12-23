@@ -19,21 +19,20 @@ struct Smallocator {
 
   template <typename T>
   constexpr auto allocate() -> T* {
-    constexpr auto alignment = alignof(T);
-
     constexpr auto required_blocks = required_blocks_for<T>();
     static_assert(required_blocks > 0 && required_blocks <= BlockCount, "Type too large for allocator");
 
+    constexpr auto alignment = alignof(T);
     constexpr auto blocks_per_alignment = alignment / BlockSize;
     constexpr auto max_iter = used_blocks_.size() - required_blocks + 1;
 
     BlockSet mask = (1U << required_blocks) - 1;  // Mask for required blocks
     for (size_type i = 0; i < max_iter; i += blocks_per_alignment) {
-      mask <<= blocks_per_alignment;
       if ((used_blocks_ & mask).none()) {  // Found contiguous free blocks
         used_blocks_ |= mask;              // Mark blocks as used
         return std::bit_cast<T*>(buffer_.data() + (i * BlockSize));
       }
+      mask <<= blocks_per_alignment;
     }
     return nullptr;  // No suitable blocks found
   }
@@ -59,7 +58,7 @@ struct Smallocator {
 
  private:
   template <typename T>
-  constexpr auto required_blocks_for() {
+  static constexpr auto required_blocks_for() {
     return (sizeof(T) + BlockSize - 1) / BlockSize;
   }
 
